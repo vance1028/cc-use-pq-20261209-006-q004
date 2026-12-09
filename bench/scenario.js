@@ -1,4 +1,5 @@
 import { identity, need, readJson } from '../lib/proof.js';
+import { normalizeBudgets } from './sampling.js';
 
 export const SCENARIO_LIMIT = 512 * 1024;
 export const MAX_STEPS = 800;
@@ -11,8 +12,8 @@ export const PORT = Object.freeze({
 export const ACK = Object.freeze({ none: 0, current: 1, previous: 2, rejected: 3 });
 
 const stationName = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,47}$/u;
-const frameKeys = new Set(['tick', 'radio', 'bulletin', 'manual', 'reboot', 'ack', 'flash', 'observe']);
-const headKeys = new Set(['schema', 'station', 'name', 'frames', 'slots']);
+const frameKeys = new Set(['tick', 'radio', 'bulletin', 'manual', 'reboot', 'ack', 'flash', 'observe', 'sequential']);
+const headKeys = new Set(['schema', 'station', 'name', 'frames', 'slots', 'budgets']);
 const bulletinKeys = new Set(['revision', 'status', 'expires']);
 
 function isObject(value) {
@@ -76,6 +77,10 @@ function normalizeFrame(frame, index, previousTick) {
   } else {
     result.observe = true;
   }
+  if (Object.hasOwn(frame, 'sequential')) {
+    need(numeric(frame.sequential, 1, MAX_STEPS), 'SCENARIO_FIELD', '连续轮询帧数须为 1 至 800 的整数', at);
+    result.sequential = frame.sequential;
+  }
   return result;
 }
 
@@ -96,13 +101,27 @@ export function normalizeScenario(value) {
   );
   need(Array.isArray(value.frames) && value.frames.length >= 1 && value.frames.length <= MAX_STEPS,
     'SCENARIO_LIMIT', '场景帧数超出限制');
+  const budgets = normalizeBudgets(value.budgets);
   let last = -1;
-  const frames = value.frames.map((frame, index) => {
+  const frames = [];
+  for (const [index, frame] of value.frames.entries()) {
     const normalized = normalizeFrame(frame, index, last);
-    last = normalized.tick;
-    return normalized;
-  });
-  const scenario = { schema: 1, name: value.name, station: value.station, slots: normalizeSlots(value.slots), frames };
+    const repeat = normalized.sequential ?? 1;
+    delete normalized.sequential;
+    for (let step = 0; step < repeat; step += 1) {
+      const tick = normalized.tick + step;
+      need(tick <= MAX_REVISION, 'SCENARIO_TIME', '连续轮询越过时刻上限', 'frames[' + index + ']');
+      need(tick > last, 'SCENARIO_TIME', '时刻必须严格递增', 'frames[' + index + ']');
+      const row = { ...normalized, tick };
+      if (step > 0) delete row.bulletin;
+      need(frames.length < MAX_STEPS, 'SCENARIO_LIMIT', '展开连续轮询后帧数超出限制', 'frames[' + index + ']');
+      frames.push(row);
+      last = tick;
+    }
+  }
+  const scenario = {
+    schema: 1, name: value.name, station: value.station, slots: normalizeSlots(value.slots), budgets, frames,
+  };
   return { ...scenario, digest: identity(scenario) };
 }
 

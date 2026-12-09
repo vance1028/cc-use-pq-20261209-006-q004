@@ -18,6 +18,10 @@ function summary(row) {
     observed: row.observed, attempted: row.attempted, notes: row.notes,
     epoch: row.observation?.epoch ?? null,
     acknowledgement: row.observation?.acknowledgement ?? null,
+    evidence: row.observation?.evidence
+      ? { counts: row.observation.evidence.counts, unretainedBytes: row.observation.evidence.unretainedBytes }
+      : null,
+    budget: row.observation?.sampling?.budget ?? null,
   };
 }
 
@@ -97,6 +101,7 @@ export function locate(report, tick, radius = 1) {
       break;
     }
   }
+  const evidence = row.observation?.evidence ?? null;
   return {
     report: report.digest,
     selected: row,
@@ -104,5 +109,7 @@ export function locate(report, tick, radius = 1) {
     lastDifferentScreen: stateChanged,
     requestPath: explainPending(row, report.records),
     inputEvidence: firstStableRead(row),
+    byteEvidence: evidence,
+    sampling: row.observation?.sampling ?? null,
   };
 }

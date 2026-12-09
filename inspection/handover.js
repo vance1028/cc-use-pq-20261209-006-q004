@@ -44,6 +44,8 @@ function newPeriod(row, tags) {
     rejections: 0,
     blockedWrites: 0,
     observations: new Set(),
+    unsupportedBytes: 0,
+    flippedBytes: 0,
   };
 }
 
@@ -56,6 +58,8 @@ function countRow(period, row) {
     if (event.type === 'save' && !event.accepted) period.blockedWrites += 1;
   }
   if (row.observation?.memory.delta.state === 'changed') period.observations.add('memory-change');
+  if (row.observation?.evidence?.counts.flipped > 0) period.observations.add('byte-flip');
+  if (row.observation?.evidence?.unretainedBytes > 0) period.observations.add('memory-uncaptured');
   if (row.observation?.delivered) period.observations.add('bulletin-received');
   if (row.observation?.reboot) period.observations.add('module-reloaded');
   if (row.attempted) period.observations.add('request-attempted');
@@ -79,7 +83,12 @@ export function periodsFor(report) {
       if (tail) tail.until = row.tick;
       periods.push(newPeriod(row, condition));
     }
-    countRow(periods.at(-1), row);
+    const current = periods.at(-1);
+    if (row.observation?.evidence) {
+      current.unsupportedBytes += row.observation.evidence.unretainedBytes;
+      current.flippedBytes += row.observation.evidence.counts.flipped;
+    }
+    countRow(current, row);
   }
   return periods.map(finalize);
 }

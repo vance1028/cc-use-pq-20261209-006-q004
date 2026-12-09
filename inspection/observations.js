@@ -1,6 +1,7 @@
 import { identity, need } from '../lib/proof.js';
 import { PORT, STATUS } from '../bench/scenario.js';
 import { expectations } from './expectation.js';
+import { byteEvidence } from './evidence.js';
 
 const MAX_EXPLANATIONS = 12;
 
@@ -41,11 +42,20 @@ function tracesFor(row, rule) {
     clues.push({ code: 'screen-' + row.acknowledgement.kind, request: row.acknowledgement.request });
   }
   if (!row.memory.before && !row.memory.after) clues.push({ code: 'memory-not-observed' });
+  const evidence = row.evidence;
+  if (evidence) {
+    if (evidence.counts.flipped > 0) clues.push({ code: 'memory-flipped', bytes: evidence.counts.flipped });
+    if (evidence.counts['before-only'] > 0) clues.push({ code: 'memory-after-unavailable', bytes: evidence.counts['before-only'] });
+    if (evidence.counts.after-only > 0) clues.push({ code: 'memory-before-unavailable', bytes: evidence.counts.after-only });
+    if (evidence.counts.unretained > 0) clues.push({ code: 'memory-budget-refused', bytes: evidence.counts.unretained });
+  }
   return clues;
 }
 
 function difference(before, after) {
-  if (!before || !after) return { state: 'not-observed' };
+  if (!before || !after || before.retained === false || after.retained === false) {
+    return { state: 'not-observed' };
+  }
   const a = Buffer.from(before.bytes, 'hex');
   const b = Buffer.from(after.bytes, 'hex');
   need(a.length === b.length && before.offset === after.offset, 'REPORT_MEMORY', '一帧的内存窗口范围变化');
@@ -65,7 +75,7 @@ function difference(before, after) {
   return { state: changes.length ? 'changed' : 'stable', byteCount, ranges: changes };
 }
 
-function obligationAt(rule, row, index, stop) {
+function obligationAt(rule, row, index, stop, window) {
   const focus = focusOf(row, rule);
   return {
     index,
@@ -83,6 +93,15 @@ function obligationAt(rule, row, index, stop) {
     observation: row ? {
       ...row,
       memory: { ...row.memory, delta: difference(row.memory.before, row.memory.after) },
+      sampling: {
+        budget: row.sampling.budget,
+        retained: {
+          before: row.memory.before?.retained ?? null,
+          after: row.memory.after?.retained ?? null,
+        },
+      },
+      marks: row.sampling.marks,
+      evidence: byteEvidence(row, window),
     } : null,
     unavailable: row ? null : stop,
   };
@@ -101,12 +120,21 @@ function summaryOf(records) {
   let firstUnconfirmed = null;
   let firstUnsafe = null;
   let observedMemory = 0;
+  const evidence = { confirmedBytes: 0, flippedBytes: 0, unsupportedBytes: 0, framesWithGaps: 0 };
+  let sampling = null;
   for (const record of records) {
     counts[record.focus] += 1;
     if (record.focus !== 'confirmed' && firstUnconfirmed === null) firstUnconfirmed = record.tick;
     if (record.observation?.memory.delta.state && record.observation.memory.delta.state !== 'not-observed') {
       observedMemory += 1;
     }
+    if (record.observation?.evidence) {
+      evidence.confirmedBytes += record.observation.evidence.counts.confirmed;
+      evidence.flippedBytes += record.observation.evidence.counts.flipped;
+      evidence.unsupportedBytes += record.observation.evidence.unretainedBytes;
+      if (record.observation.evidence.unretainedBytes > 0) evidence.framesWithGaps += 1;
+    }
+    if (record.observation?.sampling) sampling = record.observation.sampling;
     const expected = record.expectation.status;
     const seen = record.observed?.status;
     if ((expected === STATUS.closed || expected === STATUS.unknown)
@@ -115,16 +143,17 @@ function summaryOf(records) {
       firstUnsafe = record.tick;
     }
   }
-  return { counts, firstUnconfirmed, firstUnsafe, observedMemory };
+  return { counts, firstUnconfirmed, firstUnsafe, observedMemory, evidence, sampling };
 }
 
 export function inspectRun(image, scenario, run) {
   need(run.rows.length <= scenario.frames.length, 'REPORT_LENGTH', '现场实测多于输入帧');
   const required = expectations(scenario);
+  const window = image.metadata.window;
   const records = required.map((rule, index) => {
     const actual = run.rows[index];
     need(!actual || actual.tick === rule.tick, 'REPORT_TICK', '现场帧与输入时刻不匹配');
-    return obligationAt(rule, actual, index, run.stop);
+    return obligationAt(rule, actual, index, run.stop, window);
   });
   const body = {
     schema: 1,

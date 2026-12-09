@@ -18,6 +18,7 @@ function compareTick(original, sample) {
   if (!prior || !next) return out;
   if (canonical(prior.slots) !== canonical(next.slots)) out.push('flash');
   if (canonical(prior.memory) !== canonical(next.memory)) out.push('memory');
+  if (canonical(prior.evidence) !== canonical(next.evidence)) out.push('sample');
   if (canonical(prior.bus) !== canonical(next.bus)) out.push('bus');
   if (canonical(prior.acknowledgement) !== canonical(next.acknowledgement)) out.push('ack');
   if (canonical(prior.fault) !== canonical(next.fault)) out.push('fault');

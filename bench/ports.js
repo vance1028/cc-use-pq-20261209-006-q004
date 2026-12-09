@@ -1,5 +1,6 @@
 import { BenchError, digest, need } from '../lib/proof.js';
 import { MAX_REVISION, PORT, STATUS_NAME } from './scenario.js';
+import { SampleStore } from './sampling.js';
 
 export const MAX_ACTIVITY = 64;
 const MAX_PENDING = 32;
@@ -21,10 +22,12 @@ export class Station {
   #requestId = 0;
   #slots;
   #epoch = 0;
+  #samples;
   #context;
 
-  constructor(slots) {
+  constructor(slots, memoryBudget) {
     this.#slots = [...slots];
+    this.#samples = new SampleStore(memoryBudget);
   }
 
   attach(frame, image) {
@@ -40,7 +43,7 @@ export class Station {
     if (delivered) this.#bulletin = frame.bulletin;
     const previous = this.#pending.map(item => item.request);
     this.#context = {
-      frame, image, delivered, previous, bus: [], requested: [],
+      frame, image, delivered, previous, bus: [], requested: [], explicit: [],
       before: { ...this.#active },
       slotBefore: [...this.#slots],
       memoryBefore: null,
@@ -109,8 +112,17 @@ export class Station {
     const panelMemory = memory();
     need(panelMemory instanceof WebAssembly.Memory && offset + length <= panelMemory.buffer.byteLength,
       'FIRMWARE_MEMORY', '固件不存在完整的可读观察区间');
-    const value = frame.observe ? Buffer.from(new Uint8Array(panelMemory.buffer, offset, length)).toString('hex') : null;
-    this.#record({ type: 'mark', offset, length, tag, bytes: value });
+    let value = null;
+    let retained = null;
+    if (frame.observe) {
+      const bytes = Buffer.from(new Uint8Array(panelMemory.buffer, offset, length));
+      value = bytes.toString('hex');
+      retained = this.#samples.retain(
+        { offset, length, sha256: digest(bytes), bytes }, this.#context.frame.tick,
+      );
+      this.#context.explicit.push({ offset, length, tag, outcome: retained });
+    }
+    this.#record({ type: 'mark', offset, length, tag, bytes: value, retained });
     return Number(frame.observe);
   }
 
@@ -150,7 +162,13 @@ export class Station {
     if (!this.#context.frame.observe) return null;
     const { offset, length } = this.#context.image.window;
     const data = Buffer.from(new Uint8Array(memory.buffer, offset, length));
-    return { offset, bytes: data.toString('hex'), sha256: digest(data) };
+    const sample = this.#samples.retain({ offset, length, sha256: digest(data), bytes: data }, this.#context.frame.tick);
+    return {
+      offset, length, sha256: sample.sha256,
+      bytes: sample.retained ? sample.bytes : null,
+      retained: sample.retained, state: sample.state,
+      sample: sample.retained ? { sha256: sample.sha256, since: sample.since } : null,
+    };
   }
 
   before(memory) {
@@ -175,6 +193,10 @@ export class Station {
       bus: context.bus,
       slots: { before: context.slotBefore, after: [...this.#slots], writable: context.frame.flash === 'writable' },
       memory: { before: context.memoryBefore, after: memory ? this.snapshot(memory) : null },
+      sampling: {
+        marks: context.explicit,
+        budget: this.#samples.summary(),
+      },
       fault,
     };
     this.#context = undefined;

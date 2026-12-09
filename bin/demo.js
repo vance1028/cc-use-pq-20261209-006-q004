@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { writeFixtures } from '../fixtures/firmware.js';
+import { longShift, shortFault, writeFixtures } from '../fixtures/firmware.js';
 
 const work = await mkdtemp(join(tmpdir(), 'snowline-evening-'));
 try {
@@ -12,8 +12,14 @@ try {
   const base = join(work, 'retained.wasm');
   const trial = join(work, 'volatile.wasm');
   const scenario = join(work, 'evening.json');
+  const longFile = join(work, 'long-shift.json');
+  const shortFile = join(work, 'short-fault.json');
+  await Promise.all([
+    writeFile(longFile, JSON.stringify(longShift(), null, 1)),
+    writeFile(shortFile, JSON.stringify(shortFault(64), null, 1)),
+  ]);
   const call = (...args) => JSON.parse(execFileSync(process.execPath, ['bin/main.js', ...args], { encoding: 'utf8' }));
-  const intake = (image) => call('run', '--image', image, '--scenario', scenario, '--shelf', shelf);
+  const intake = (image, scene = scenario) => call('run', '--image', image, '--scenario', scene, '--shelf', shelf);
   const left = intake(base);
   const right = intake(trial);
   const comparison = call('compare', '--shelf', shelf, '--base', left.receipt.report, '--trial', right.receipt.report);
@@ -31,7 +37,19 @@ try {
     '--image', base, '--scenario', scenario);
   assert.equal(checked.checked, 'replay');
   assert.equal(intake(base).reused, true);
-  assert.deepEqual(call('list', '--shelf', shelf).reports.sort(), [left.receipt.report, right.receipt.report].sort());
+  const long = intake(base, longFile);
+  assert.equal(long.summary.counts.unobserved, 0);
+  assert.ok(long.summary.sampling.budget.usedBytes <= 16384);
+  assert.equal(call('timeline', '--shelf', shelf, '--report', long.receipt.report, '--start', '486', '--limit', '2')
+    .rows.length, 2);
+  const shortLeft = intake(base, shortFile);
+  const shortRight = call('run', '--image', trial, '--scenario', shortFile, '--shelf', shelf);
+  const sampleCompare = call('compare', '--shelf', shelf, '--base', shortLeft.receipt.report, '--trial', shortRight.receipt.report);
+  assert.equal(sampleCompare.summary.firstEvidence.channel, 'retention');
+  const byte = call('locate', '--shelf', shelf, '--report', shortLeft.receipt.report, '--tick', '1');
+  assert.equal(byte.byteEvidence.counts.flipped, 4);
+  assert.equal(byte.sampling.retained.before, true);
+  assert.equal(call('list', '--shelf', shelf).reports.length, 5);
   process.stdout.write(JSON.stringify({
     images: [left.receipt.image, right.receipt.image],
     reports: [left.receipt.report, right.receipt.report],
@@ -41,6 +59,10 @@ try {
     memoryEvidence: [left.summary.observedMemory, right.summary.observedMemory],
     retainedRecoveredFromReboot: reboot.selected.observation.reboot,
     replayReceipt: checked.checked,
+    longFrames: long.summary.sampling.budget.stored,
+    longGaps: long.summary.evidence.framesWithGaps,
+    sampleCompare: sampleCompare.summary.firstEvidence,
+    byteFlipped: byte.byteEvidence.counts.flipped,
   }) + '\n');
 } finally {
   await rm(work, { recursive: true, force: true });

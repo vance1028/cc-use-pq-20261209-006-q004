@@ -81,6 +81,7 @@ export async function operate(image, scenario, { stepMs = STEP_MS } = {}) {
       bytes: image.bytes,
       metadata: image.metadata,
       slots: scenario.slots,
+      budgets: scenario.budgets,
     }, 'ready', INIT_MS);
     const deadline = performance.now() + RUN_MS;
     for (const [number, frame] of scenario.frames.entries()) {

@@ -127,6 +127,40 @@ export const scene = (name, frames, slots) => ({
 
 export const night = (revision, expires = 20) => ({ status: 'night', revision, expires });
 
+const totals = frames => frames.reduce((sum, frame) => sum + (frame.sequential ?? 1), 0);
+
+// 接近帧数上限的长场次：大多数时刻为无变化轮询，只在固定时刻出现短暂故障与恢复。
+export function longShift(limit = 780) {
+  const head = [
+    { tick: 1, bulletin: night(7, 900) },
+    { tick: 2, sequential: 120 },
+    { tick: 123, observe: false },
+    { tick: 124, manual: true, sequential: 80 },
+    { tick: 205, manual: false, sequential: 160 },
+    { tick: 366, radio: false, sequential: 120 },
+    { tick: 487, radio: true, reboot: true, observe: false },
+  ];
+  const used = head.reduce((sum, frame) => sum + (frame.sequential ?? 1), 0);
+  return scene('long-shift', [
+    ...head,
+    { tick: 488, sequential: limit - used },
+  ]);
+}
+
+// 短故障场景：一次观察缺失位于短暂翻转两侧，人工截断留样预算，验证“翻转前/后哪些字节有证据”。
+export function shortFault(budget = 64) {
+  const frames = [
+    { tick: 1, bulletin: night(11, 40) },
+    { tick: 2, sequential: 3 },
+    { tick: 5, observe: false },
+    { tick: 6, observe: true, manual: true },
+    { tick: 7, sequential: 4 },
+    { tick: 11, observe: false, sequential: 2 },
+    { tick: 13, observe: true },
+  ];
+  return { ...scene('short-fault', frames), budgets: { memoryBytes: budget } };
+}
+
 export const demonstration = scene('evening-opening', [
   { tick: 1, bulletin: night(7, 12) },
   { tick: 3, radio: false },
